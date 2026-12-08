@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sideOf, sideDriver, defaultSides } from '../js/sides.js';
+import { sideOf, sideDriver, defaultSides, sideShare } from '../js/sides.js';
 
 const depot = { lat: 31.7836, lng: -106.3874 }; // 840 N Hawkins Blvd
 
@@ -30,4 +30,13 @@ test('each side belongs to the driver set for it', () => {
   assert.equal(sideDriver({ lat: 31.654, lng: -106.303 }, depot, sides, order), 'Driver 3');
   assert.equal(sideDriver({ lat: 31.759, lng: -106.487 }, depot, { 'Driver 1': 'west' }, order), '');
   assert.equal(sideDriver({ lat: 31.759, lng: -106.487 }, null, sides, order), '');
+});
+
+test('a stop near the line between two sides is cheap to hand over, one deep inside is not', () => {
+  // West starts about 12 km west of the warehouse.
+  const kmLng = 111.32 * Math.cos((depot.lat * Math.PI) / 180);
+  const at = (kmWest) => ({ lat: depot.lat, lng: depot.lng - kmWest / kmLng });
+  assert.ok(sideShare(at(12.5), depot) < 0.2, 'just past the line');
+  assert.equal(sideShare(at(25), depot), 1, 'deep in the west side');
+  assert.ok(sideShare(at(14), depot) > sideShare(at(12.5), depot));
 });

@@ -16,9 +16,13 @@
 //   vehicles     number of drivers
 //   home[i]      usual driver (route index) of stop i, or null; optional
 //   away         cost (minutes of pay) of giving a stop to someone other than its usual driver
+//   awayOf[i]    the same, per stop (overrides away): a stop at the edge of its driver's side of
+//                town costs little to hand over, one deep inside it costs the full amount; optional
 //   lock[i]      route index stop i must stay on (already loaded on that truck), or null; optional
 //   px[i], py[i] map position of each place in km (for route compactness); optional
 //   compact      minutes of pay per km of route spread: keeps each driver in one part of town; optional
+//   alone        minutes of pay per km that a stop is more than ALONE_KM from every other stop of its
+//                route (and the warehouse): keeps a far-off stop from being tacked onto a route; optional
 //
 // Objective, in minutes of regular pay (lower is better):
 //   sum over drivers used: (back - shiftStart) + 0.5 x overtime minutes + fuel
@@ -27,12 +31,34 @@
 //   + penalty for a driver with no stops
 //   + away x stops not with their usual driver (so regulars keep their driver unless moving saves more)
 //   + compact x spread of each route (how far its stops are from the route's middle, see routeEval)
+//   + alone x km each stop is beyond ALONE_KM from the nearest other stop of its route
 //
 // Search: ruin-and-recreate (remove a few stops, re-insert them at the cheapest
-// spots) with simulated-annealing acceptance, then a 2-opt polish.
+// spots) with simulated-annealing acceptance, then a polish: move or swap single stops between
+// trucks, and give each route its best order (every order checked, see bestOrder).
 
 export const DEFAULT_WEIGHTS = { late: 100, pastEnd: 100, balance: 0.15, empty: 500 };
 const LOCKED = 1e6;
+export const ALONE_KM = 3;
+const members = new Int32Array(4096); // stops of the route being evaluated (routeEval, no allocation)
+
+// Sum over the route's stops of how many km each is beyond ALONE_KM from its nearest neighbour
+// on the same route (the warehouse counts as a neighbour).
+function aloneKm(p, len) {
+  let sum = 0;
+  for (let a = 0; a < len; a++) {
+    const i = members[a];
+    let near = Math.hypot(p.px[i], p.py[i]);
+    for (let b = 0; b < len && near > ALONE_KM; b++) {
+      if (b === a) continue;
+      const j = members[b];
+      const d = Math.hypot(p.px[i] - p.px[j], p.py[i] - p.py[j]);
+      if (d < near) near = d;
+    }
+    if (near > ALONE_KM) sum += near - ALONE_KM;
+  }
+  return sum;
+}
 
 export function makeRng(seed) {
   let a = seed >>> 0;
@@ -118,17 +144,19 @@ function routeEval(route, p, w, ins, pos, out, r) {
   let sy = 0;
   let ss = 0;
   const shape = p.compact && p.px;
+  const lonely = p.alone && p.px;
   for (let k = 0, x = 0; k < len; k++) {
     let i;
     if (ins >= 0 && k === pos) i = ins;
     else i = route[x++];
+    members[k] = i;
     if (shape) {
       sx += p.px[i];
       sy += p.py[i];
       ss += p.px[i] * p.px[i] + p.py[i] * p.py[i];
     }
     if (p.lock && p.lock[i] != null && p.lock[i] !== r) off += LOCKED;
-    else if (p.home && p.home[i] != null && p.home[i] !== r) off += p.away || 0;
+    else if (p.home && p.home[i] != null && p.home[i] !== r) off += p.awayOf ? p.awayOf[i] || 0 : p.away || 0;
     t += legTime(p, t, prev, i);
     if (p.dist) dist += p.dist[prev][i];
     const o = p.open[i];
@@ -146,7 +174,7 @@ function routeEval(route, p, w, ins, pos, out, r) {
   const ot = t > otAt ? Math.min(paid, t - otAt) : 0;
   // Spread: sqrt(stops x sum of squared km from the route's middle), about stops x typical distance.
   const spread = shape ? Math.sqrt(Math.max(0, ss - (sx * sx + sy * sy) / len) * len) : 0;
-  out.cost = paid + 0.5 * ot + (p.fuelPerMile || 0) * dist + w.late * late + w.pastEnd * pastEnd + off + (shape ? p.compact * spread : 0);
+  out.cost = paid + 0.5 * ot + (p.fuelPerMile || 0) * dist + w.late * late + w.pastEnd * pastEnd + off + (shape ? p.compact * spread : 0) + (lonely ? p.alone * aloneKm(p, len) : 0);
   out.finish = t;
   return out;
 }
@@ -291,36 +319,178 @@ function orderForInsert(removed, p, rng) {
   return removed.sort((a, b) => p.time[0][b] - p.time[0][a]);
 }
 
-// 2-opt and single-stop moves inside each route until nothing improves.
-function polish(state) {
+// Routes up to this many stops get their exact best order (every order checked).
+export const EXACT = 14;
+
+// The best order of one route for driver r, by dynamic programming over which stops are done and
+// which was last: about n² x 2ⁿ steps, a few milliseconds for 12 stops. Waiting, deliver-by times,
+// afternoon traffic and fuel are counted as in routeEval. Returns null if the route is too long.
+export function bestOrder(route, p, w, r = 0) {
+  const n = route.length;
+  if (n < 3 || n > EXACT) return null;
+  const full = 1 << n;
+  const key = new Float64Array(full * n).fill(Infinity); // finish of the last stop + penalties so far
+  const time = new Float64Array(full * n);
+  const from = new Int8Array(full * n).fill(-1);
+  const fuel = p.fuelPerMile || 0;
+  const step = (t, a, b) => {
+    let u = t + legTime(p, t, a, b);
+    const o = p.open[b];
+    if (o != null && u < o) u = o;
+    const d = p.due[b];
+    const late = d != null && u > d ? u - d : 0;
+    return [u + p.service[b], w.late * late + fuel * miles(p, a, b)];
+  };
+  for (let k = 0; k < n; k++) {
+    const [t, extra] = step(p.start, 0, route[k]);
+    const s = (1 << k) * n + k;
+    time[s] = t;
+    key[s] = t + extra;
+  }
+  for (let mask = 1; mask < full; mask++) {
+    for (let k = 0; k < n; k++) {
+      const s = mask * n + k;
+      if (key[s] === Infinity) continue;
+      const extraSoFar = key[s] - time[s];
+      for (let j = 0; j < n; j++) {
+        if (mask & (1 << j)) continue;
+        const [t, extra] = step(time[s], route[k], route[j]);
+        const s2 = (mask | (1 << j)) * n + j;
+        const v = t + extraSoFar + extra;
+        if (v < key[s2]) {
+          key[s2] = v;
+          time[s2] = t;
+          from[s2] = k;
+        }
+      }
+    }
+  }
+  const last = full - 1;
+  let bestK = 0;
+  let best = Infinity;
+  for (let k = 0; k < n; k++) {
+    const s = last * n + k;
+    const t = time[s] + legTime(p, time[s], route[k], 0);
+    const v = key[s] - time[s] + t + fuel * miles(p, route[k], 0) + w.pastEnd * Math.max(0, t - p.endBy);
+    if (v < best) [best, bestK] = [v, k];
+  }
+  const order = [];
+  for (let mask = last, k = bestK; k >= 0; ) {
+    order.push(route[k]);
+    const prevK = from[mask * n + k];
+    mask &= ~(1 << k);
+    k = prevK;
+  }
+  return order.reverse();
+}
+
+// Tries `routes` (changed routes only, by index) in the state; keeps them if the total improves.
+function tryRoutes(state, changes, tmp) {
+  const before = state.total();
+  const old = changes.map(([r]) => [r, state.routes[r], state.cost[r], state.finish[r]]);
+  for (const [r, route] of changes) {
+    state.routes[r] = route;
+    state.refresh(r, tmp);
+  }
+  if (state.total() < before - 1e-6) return true;
+  for (const [r, route, cost, finish] of old) [state.routes[r], state.cost[r], state.finish[r]] = [route, cost, finish];
+  return false;
+}
+
+// Best order for each route: exact for short routes, else 2-opt and moving single stops.
+function orderRoutes(state, tmp) {
   const { p, w } = state;
-  const tmp = {};
-  let improved = true;
-  while (improved) {
-    improved = false;
-    for (let r = 0; r < state.routes.length; r++) {
-      const route = state.routes[r];
-      for (let i = 0; i < route.length - 1; i++) {
-        for (let j = i + 1; j < route.length; j++) {
-          const cand = route.slice(0, i).concat(route.slice(i, j + 1).reverse(), route.slice(j + 1));
-          routeEval(cand, p, w, -1, 0, tmp, r);
-          if (tmp.cost < state.cost[r] - 1e-9) {
-            const before = state.total();
-            const old = [route, state.cost[r], state.finish[r]];
-            state.routes[r] = cand;
-            state.cost[r] = tmp.cost;
-            state.finish[r] = tmp.finish;
-            if (state.total() < before - 1e-9) {
-              improved = true;
-              break;
+  let improved = false;
+  for (let r = 0; r < state.routes.length; r++) {
+    const route = state.routes[r];
+    if (route.length < 2) continue;
+    const exact = bestOrder(route, p, w, r);
+    if (exact) {
+      if (exact.join() !== route.join() && tryRoutes(state, [[r, exact]], tmp)) improved = true;
+      continue;
+    }
+    let again = true;
+    while (again) {
+      again = false;
+      const cur = state.routes[r];
+      for (let i = 0; i < cur.length - 1 && !again; i++) {
+        for (let j = i + 1; j < cur.length && !again; j++) {
+          const rev = cur.slice(0, i).concat(cur.slice(i, j + 1).reverse(), cur.slice(j + 1));
+          if (tryRoutes(state, [[r, rev]], tmp)) again = improved = true;
+        }
+      }
+      for (let i = 0; i < cur.length && !again; i++) {
+        const rest = cur.slice(0, i).concat(cur.slice(i + 1));
+        for (let pos = 0; pos <= rest.length && !again; pos++) {
+          if (pos === i) continue;
+          const moved = rest.slice(0, pos).concat([cur[i]], rest.slice(pos));
+          if (tryRoutes(state, [[r, moved]], tmp)) again = improved = true;
+        }
+      }
+    }
+  }
+  return improved;
+}
+
+// Moving one stop to another truck, or swapping two stops between trucks, when that lowers the total.
+function exchange(state, tmp) {
+  const { p, w } = state;
+  let improved = false;
+  const R = state.routes.length;
+  for (let a = 0; a < R; a++) {
+    for (let i = 0; i < state.routes[a].length; i++) {
+      const s = state.routes[a][i];
+      const without = state.routes[a].filter((x) => x !== s);
+      let done = false;
+      for (let b = 0; b < R && !done; b++) {
+        if (b === a) continue;
+        // cheapest spot for s in route b
+        let bestPos = 0;
+        let bestCost = Infinity;
+        for (let pos = 0; pos <= state.routes[b].length; pos++) {
+          routeEval(state.routes[b], p, w, s, pos, tmp, b);
+          if (tmp.cost < bestCost) [bestCost, bestPos] = [tmp.cost, pos];
+        }
+        const into = state.routes[b].slice();
+        into.splice(bestPos, 0, s);
+        if (tryRoutes(state, [[a, without], [b, into]], tmp)) {
+          improved = done = true;
+          i--;
+          break;
+        }
+        // swap s with each stop of route b, each put at its cheapest spot in the other route
+        for (let j = 0; j < state.routes[b].length && !done; j++) {
+          const t = state.routes[b][j];
+          const bWithout = state.routes[b].filter((x) => x !== t);
+          const place = (route, x, r) => {
+            let bp = 0;
+            let bc = Infinity;
+            for (let pos = 0; pos <= route.length; pos++) {
+              routeEval(route, p, w, x, pos, tmp, r);
+              if (tmp.cost < bc) [bc, bp] = [tmp.cost, pos];
             }
-            [state.routes[r], state.cost[r], state.finish[r]] = old;
+            const out = route.slice();
+            out.splice(bp, 0, x);
+            return out;
+          };
+          if (tryRoutes(state, [[a, place(without, t, a)], [b, place(bWithout, s, b)]], tmp)) {
+            improved = done = true;
+            i--;
           }
         }
-        if (improved) break;
       }
-      if (improved) break;
     }
+  }
+  return improved;
+}
+
+// Polish: stop moves and swaps between trucks, and each route's best order, until nothing improves.
+function polish(state) {
+  const tmp = {};
+  for (let round = 0; round < 30; round++) {
+    const moved = exchange(state, tmp);
+    const ordered = orderRoutes(state, tmp);
+    if (!moved && !ordered) break;
   }
 }
 

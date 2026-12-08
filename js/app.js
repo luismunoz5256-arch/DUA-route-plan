@@ -12,7 +12,8 @@ import { analyzeDay, parseDuration, minuteOfDay } from './tracking.js';
 import { recordStays, learnedStop, MIN_VISITS } from './stays.js';
 import { forecastFor, isLikely, MIN_WEEKS } from './forecast.js';
 import { dayStats, weekScores, ON_TIME_MIN } from './scorecard.js';
-import { sideDriver, defaultSides, SIDES } from './sides.js';
+import { sideDriver, defaultSides, SIDES, sideShare } from './sides.js';
+import { correctTimes, fitDriveTimes, driveSamples, DEFAULT_DRIVE_FIX, MIN_DAYS } from './calibrate.js';
 import { mapIn, pin, depotPin, fit } from './maps.js';
 import { t, locale, dayNames, translatePage, langSwitch } from './i18n.js';
 import {
@@ -22,9 +23,14 @@ import {
 
 const $ = (sel) => document.querySelector(sel);
 const COLORS = ['#1f6fb4', '#c4302b', '#2a9a3d', '#8a4fbf', '#e07b12', '#138d9c', '#8c564b', '#d0459b'];
-const BALANCE = { low: 0.15, medium: 0.6, high: 2 };
+// Even finish times only breaks near-ties: a stronger pull used to send stops across town to the
+// driver who'd finish first, and lengthen early routes on purpose.
+const BALANCE = { low: 0, medium: 0.05, high: 0.15 };
 // Minutes of pay per km of route spread (see solver.js): how hard to keep each driver in one area.
 const AREA = { off: 0, some: 0.5, strong: 1.5 };
+// Minutes of pay per km a stop is far from every other stop of its route (see `alone` in solver.js).
+// Tested on 40 past days: Strong halved the stops left far from their own route at almost no cost.
+const ALONE = { off: 0, some: 10, strong: 25 };
 const MAX_DRIVERS = 8;
 const DAYS = dayNames();
 const ROLE_LABEL = { admin: t('Admin'), secretary: t('Secretary'), driver: t('Driver') };
@@ -392,16 +398,48 @@ function saveReturns(entries, source) {
   return changed;
 }
 
+// Drive-time correction from the trucks (see calibrate.js), or null when switched off in Settings.
+function driveFix() {
+  if (settings.driveFix === false) return null;
+  return fitDriveTimes(store.getHistory(), store.getPlans()) || DEFAULT_DRIVE_FIX;
+}
+
+// Drive-time tables with the plan's correction, worked out once per table.
+const corrected = new WeakMap();
+function correctedTable(table, fix) {
+  if (!fix || !table) return table;
+  const hit = corrected.get(table);
+  if (hit && hit.fix === fix) return hit.out;
+  const out = correctTimes(table, fix);
+  corrected.set(table, { fix, out });
+  return out;
+}
+
+// How much of the keep-with-driver amount a stop kept by its side of town carries: little at the
+// line between two sides, all of it a few km inside (see sides.js). Depends only on the place.
+const shareCache = new Map();
+function sideShareOf(s, depot) {
+  const key = `${s.lat},${s.lng},${depot.lat},${depot.lng}`;
+  if (!shareCache.has(key)) shareCache.set(key, sideShare(s, depot));
+  return shareCache.get(key);
+}
+
 // Solver problem for one driver count, built from the saved plan.
-// Each stop prefers its usual driver; giving it to someone else costs the "keep with usual driver" amount.
+// Each stop prefers its usual driver; giving it to someone else costs the "keep with usual driver"
+// amount, less for a stop near the line between its side of town and the next.
+// Drive times carry the plan's correction from the trucks (plan.fix), if it has one.
 function problemFor(p, k) {
   const perMinute = p.payRate / 60;
   const index = (name) => {
     const i = (p.crew || settings.drivers).indexOf(name);
     return i >= 0 && i < k ? i : null;
   };
+  const away = perMinute ? num(settings.keepWithDriver, 10) / perMinute : 0;
+  const sides = driverSides();
   return {
     ...p.problem,
+    time: correctedTable(p.problem.time, p.fix),
+    ...(p.problem.time2 ? { time2: correctedTable(p.problem.time2, p.fix) } : {}),
     shiftStart: p.shiftStart,
     start: p.start,
     endBy: p.endBy,
@@ -410,13 +448,15 @@ function problemFor(p, k) {
     fuelPerMile: p.payRate ? p.fuelPerMile / perMinute : 0,
     vehicles: k,
     home: [null, ...p.stops.map((s) => (s.home ? index(s.home) : null))],
-    away: perMinute ? num(settings.keepWithDriver, 10) / perMinute : 0,
+    away,
+    awayOf: [0, ...p.stops.map((s) => (s.home && p.depot && s.home === sideDriver(s, p.depot, sides, settings.drivers) ? away * sideShareOf(s, p.depot) : away))],
     // Stops given to a driver by hand never go to another truck.
     lock: [null, ...p.stops.map((s) => (s.driver ? index(s.driver) : null))],
     // Map position in km from the warehouse, so routes can be kept compact.
     px: [0, ...p.stops.map((s) => (s.lng - p.depot.lng) * 111.32 * Math.cos((p.depot.lat * Math.PI) / 180))],
     py: [0, ...p.stops.map((s) => (s.lat - p.depot.lat) * 110.57)],
     compact: AREA[settings.routeArea] ?? AREA.some,
+    alone: ALONE[settings.routeArea] ?? ALONE.some,
   };
 }
 
@@ -852,6 +892,7 @@ async function buildRoutes() {
         endBy,
         payRate: num(settings.payRate, 14),
         fuelPerMile: num(settings.fuelPerMile, 0),
+        fix: driveFix(),
         otAt: weekMin.map((w) => overtimeStart({ ...rules, weekBeforeMin: w })),
         requested: settings.driverCount,
         view: settings.driverCount,
@@ -931,6 +972,9 @@ async function buildRoutes() {
 function savePlan() {
   store.savePlan(plan);
   const ev = evaluate(plan, viewOption());
+  // Google's own drive minutes (without the correction), kept so the correction can be fitted
+  // against what the trucks really drove (see calibrate.js).
+  const raw = summarize(viewOption().orders, { ...problemFor(plan, viewOption().k), time: plan.problem.time, ...(plan.problem.time2 ? { time2: plan.problem.time2 } : {}) });
   const routes = {};
   ev.routes.forEach((r, i) => {
     if (r.order.length) routes[driverName(i)] = routePayload(r, i);
@@ -941,7 +985,7 @@ function savePlan() {
   const before = store.getHistory()[plan.date]?.drivers || [];
   const drivers = ev.routes
     .map((r, i) => {
-      const planned = { name: driverName(i), stops: r.order.length, paid: Math.round(r.paid), back: Math.round(r.finish), miles: Math.round(r.miles * 10) / 10 };
+      const planned = { name: driverName(i), stops: r.order.length, paid: Math.round(r.paid), back: Math.round(r.finish), miles: Math.round(r.miles * 10) / 10, gDrive: Math.round(raw.routes[i].drive), legs: r.order.length + 1 };
       const real = before.find((d) => d.name === planned.name && d.source);
       return real ? { ...planned, back: real.back, paid: real.paid, source: real.source } : planned;
     })
@@ -1010,6 +1054,7 @@ async function planBookDay(date, status) {
     endBy: toMin(settings.latestReturn),
     payRate: num(settings.payRate, 14),
     fuelPerMile: num(settings.fuelPerMile, 0),
+    fix: driveFix(),
     otAt: Array.from({ length: MAX_DRIVERS }, () => overtimeStart({ ...rules, weekBeforeMin: 0 })),
     switchAt: tables.time2 ? afternoonFrom() : null,
     problem: { time: tables.time, ...(tables.time2 ? { time2: tables.time2 } : {}), dist: tables.dist, service: [0, ...stops.map((s) => s.unload)], open: [null, ...stops.map((s) => s.open)], due: [null, ...stops.map((s) => s.due)] },
@@ -1740,7 +1785,7 @@ async function setFinalOrder(btn) {
     suggestion = null;
     if (view.k > 1 && view.orders.flat().length) {
       const p = problemFor(plan, view.k);
-      const r = await runSolve({ ...p, home: routeIndex(view.orders), away: 120 / plan.payRate }, { timeLimitMs: 2000, weights });
+      const r = await runSolve({ ...p, home: routeIndex(view.orders), away: 120 / plan.payRate, awayOf: null }, { timeLimitMs: 2000, weights });
       const orders = r.routes.map((x) => x.order);
       const saves = evaluate(plan, view).total - evaluate(plan, { k: view.k, orders }).total;
       const before = routeIndex(view.orders);
@@ -2828,6 +2873,8 @@ $('#btn-trucks-refresh').addEventListener('click', renderTrucks);
 async function renderGeotabSettings() {
   $('#g-radius').value = num(settings.geotabRadius, 200);
   $('#g-learn-stops').checked = settings.learnStops !== false;
+  $('#g-drive-fix').checked = settings.driveFix !== false;
+  renderDriveFixNote();
   let st;
   try {
     st = await api.call('geotabStatus');
@@ -2894,6 +2941,22 @@ $('#g-learn-stops').addEventListener('change', (e) => {
   settings.learnStops = e.target.checked;
   saveSettings();
 });
+$('#g-drive-fix').addEventListener('change', (e) => {
+  settings.driveFix = e.target.checked;
+  saveSettings();
+  renderDriveFixNote();
+});
+
+// What the trucks' driving says about Google's drive times (see calibrate.js).
+function renderDriveFixNote() {
+  const days = driveSamples(store.getHistory(), store.getPlans()).length;
+  const fix = fitDriveTimes(store.getHistory(), store.getPlans());
+  const f = fix || DEFAULT_DRIVE_FIX;
+  const text = t('Trucks take {min} min more per stop and drive {pct}% longer than Google says.', { min: f.perLeg.toFixed(1), pct: Math.round((f.factor - 1) * 100) });
+  $('#g-drive-fix-note').textContent = fix
+    ? `${text} ${t('From {n} truck days; updated as trucks are read.', { n: fix.days })}`
+    : `${text} ${t('Starting values from past truck days, until there are {min} truck days to learn from ({n} so far).', { min: MIN_DAYS, n: days })}`;
+}
 
 // ---------- Users tab (admin) ----------
 

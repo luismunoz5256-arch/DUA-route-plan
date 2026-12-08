@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { solve, simulateRoute, makeRng, insertStop, summarize } from '../js/solver.js';
+import { solve, simulateRoute, makeRng, insertStop, summarize, bestOrder, DEFAULT_WEIGHTS } from '../js/solver.js';
 
 // Random city: warehouse at the centre, stops within ~25 minutes' drive.
 function makeProblem({ n = 30, vehicles = 4, seed = 1, due = {} } = {}) {
@@ -224,4 +224,33 @@ test('legs driven later in the day use the afternoon traffic times', () => {
   // and the optimizer sees the same times
   const r = solve({ ...p, time2: slow, switchAt: 13 * 60 }, { timeLimitMs: 100 });
   assert.equal(Math.round(r.routes[0].finish), Math.round(simulateRoute(r.routes[0].order, { ...p, time2: slow, switchAt: 13 * 60 }).finish));
+});
+
+test('bestOrder finds the same best order as trying every order', () => {
+  const p = makeProblem({ n: 7, vehicles: 1, seed: 5 });
+  const route = [1, 2, 3, 4, 5, 6, 7];
+  const perms = (a) => (a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((r) => [x, ...r])));
+  const brute = Math.min(...perms(route).map((o) => simulateRoute(o, p).finish));
+  const exact = bestOrder(route, p, DEFAULT_WEIGHTS, 0);
+  assert.equal(exact.length, 7);
+  assert.ok(Math.abs(simulateRoute(exact, p).finish - brute) < 1e-6, `${simulateRoute(exact, p).finish} vs ${brute}`);
+});
+
+test('final routes are in their best order', () => {
+  const p = makeProblem({ n: 24, vehicles: 2, seed: 9 });
+  const r = solve(p, { timeLimitMs: 400 });
+  for (const route of r.routes) {
+    const best = bestOrder(route.order, p, DEFAULT_WEIGHTS, 0);
+    assert.ok(simulateRoute(route.order, p).finish <= simulateRoute(best, p).finish + 1e-6);
+  }
+});
+
+test('a far-off stop is not tacked onto a route when stops far from their route cost extra', () => {
+  // Two clusters, one per driver; stop 9 sits a little off cluster B but is a cheap add-on to A.
+  const pts = [[0, 0], [-10, 0], [-11, 1], [-10, 2], [-11, -1], [10, 0], [11, 1], [10, 2], [11, -1], [5, 9]];
+  const time = pts.map((a) => pts.map((b) => Math.hypot(a[0] - b[0], a[1] - b[1]) * 1.2));
+  const base = { time, service: pts.map((_, i) => (i ? 10 : 0)), open: pts.map(() => null), due: pts.map(() => null), start: 720, endBy: 960, vehicles: 2, px: pts.map((q) => q[0]), py: pts.map((q) => q[1]) };
+  const routeOf = (r, s) => r.routes.findIndex((x) => x.order.includes(s));
+  const r = solve({ ...base, alone: 25 }, { timeLimitMs: 300, weights: { balance: 0 } });
+  assert.equal(routeOf(r, 9), routeOf(r, 6), 'stop 9 rides with the nearer cluster');
 });

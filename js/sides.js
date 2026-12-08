@@ -26,3 +26,22 @@ export function sideDriver(place, depot, sides, order) {
 export function defaultSides(order) {
   return Object.fromEntries(SIDES.map((side, i) => [order[i], side]).filter(([name]) => name));
 }
+
+// How far inside its side of town a place is: km to the nearest spot on another side (looked for
+// in every direction, up to `max` km). Stops near a line between sides are cheap to hand over.
+export function sideDepth(place, depot, max = 6) {
+  const side = sideOf(place, depot);
+  const kmLng = 111.32 * Math.cos((depot.lat * Math.PI) / 180);
+  for (let km = 0.5; km <= max; km += 0.5) {
+    for (let a = 0; a < 16; a++) {
+      const ang = (a / 16) * 2 * Math.PI;
+      const q = { lat: Number(place.lat) + (km * Math.sin(ang)) / 110.57, lng: Number(place.lng) + (km * Math.cos(ang)) / kmLng };
+      if (sideOf(q, depot) !== side) return km - 0.25;
+    }
+  }
+  return max;
+}
+
+// Share of the "keep with usual driver" amount for a stop kept by its side of town: nothing on the
+// line, all of it from `full` km inside.
+export const sideShare = (place, depot, full = 4) => Math.min(1, sideDepth(place, depot, full) / full);

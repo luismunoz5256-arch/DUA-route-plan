@@ -71,6 +71,7 @@ export const DEFAULT_SETTINGS = {
   geotabRadius: 200,
   forecast: true, // check the clients likely to order (from past orders) on a new day
   learnStops: true, // plan with real stop times from the trucks once a client has enough visits
+  driveFix: true, // plan with drive times corrected by what the trucks really drive (calibrate.js)
 };
 
 // Settings that stay on this computer only (never synced or put in backups).
