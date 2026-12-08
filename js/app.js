@@ -487,9 +487,13 @@ function evaluate(p, opt) {
   return { ...s, routes, labor, fuel, total: labor + fuel, empty: routes.some((r) => !r.order.length) };
 }
 
-// The cheapest option where nobody is late or past the latest return (else simply the cheapest).
+// Overtime is accepted (it's priced in each plan's total), within limits: the best option is the
+// cheapest one that meets every deliver-by time and gets nobody back more than OVERTIME_OK minutes
+// after the latest return (else simply the cheapest).
+const OVERTIME_OK = 60;
 function bestOf(evaluated) {
-  const ok = evaluated.filter(({ ev }) => !ev.lateStops.length && ev.pastEndMinutes < 0.5 && !ev.empty);
+  const latest = (ev) => Math.max(0, ...ev.routes.filter((r) => r.order.length).map((r) => r.pastEnd));
+  const ok = evaluated.filter(({ ev }) => !ev.lateStops.length && !ev.empty && latest(ev) <= OVERTIME_OK + 0.5);
   const pool = ok.length ? ok : evaluated;
   return pool.reduce((a, b) => (b.ev.total < a.ev.total - 0.005 ? b : a)).o;
 }

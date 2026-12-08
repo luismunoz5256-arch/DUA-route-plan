@@ -5,7 +5,7 @@ A website for planning the daily delivery routes. The employee picks today's sto
 - **Labor:** drivers are paid from clock-in (8:00 AM, when they make orders and load trucks) until they're back at the warehouse (840 N Hawkins Blvd), at $14/hr. Overtime is 1.5×: time past 8 hours in a day, or past 40 hours for the week. Texas follows the federal 40-hour rule. Hours already worked this week come from the History tab.
 - **Fuel:** miles × fuel cost per mile.
 - **Priority stops** arrive by their "deliver by" time, and nobody comes back after the **latest return** time (default 5:00 PM).
-- Every extra driver costs their morning hours, so a little overtime is sometimes cheaper than another driver. The planner compares **one driver fewer, the number asked for, and one more**, and marks the cheapest workable plan as **Best**.
+- Every extra driver costs their morning hours, so a little overtime is sometimes cheaper than another driver. The planner compares **one driver fewer, the number asked for, and one more**, and marks the cheapest workable plan as **Best**: every deliver-by time met, and nobody back more than an hour after the latest return (overtime is counted in the cost, so a little of it often beats paying another driver for the whole day).
 
 Also included:
 
