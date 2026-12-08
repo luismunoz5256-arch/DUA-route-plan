@@ -105,7 +105,7 @@ function usualDrivers(date = planDate) {
 }
 
 // Each driver's home side of town (see sides.js); first set up as Driver 1 west, 2 east,
-// 3 Horizon/Socorro, 4 central, and changed next to each driver on the Plan screen.
+// 3 Lower Valley / Socorro / Horizon, 4 central, and changed next to each driver on the Plan screen.
 const driverSides = () => settings.sides || defaultSides(settings.drivers);
 const sideHome = (c) => (hasLoc(c) ? sideDriver(c, depotPoint(), driverSides(), settings.drivers) : '');
 
@@ -611,7 +611,7 @@ function renderDriverRows() {
     const typed = day.weekHours[driverName(i)];
     const extra = i >= settings.driverCount ? ` <span class="muted small">${t('(only if one more driver)')}</span>` : '';
     const side = driverSides()[driverName(i)] || '';
-    const sideNames = { west: t('Westside'), east: t('Eastside'), southeast: t('Horizon / Socorro'), central: t('Central') };
+    const sideNames = { west: t('Westside'), east: t('Eastside'), southeast: t('Lower Valley / Socorro / Horizon'), central: t('Central') };
     return `<tr>
       <td${label('Driver')}><input data-driver="${i}" value="${esc(driverName(i))}" />${extra}</td>
       <td${label('Side of town')}><select data-side="${i}"><option value="">${t('Anywhere')}</option>${SIDES.map((x) => `<option value="${x}" ${x === side ? 'selected' : ''}>${sideNames[x]}</option>`).join('')}</select></td>

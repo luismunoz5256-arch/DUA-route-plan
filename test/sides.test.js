@@ -16,6 +16,13 @@ test('El Paso places land on the expected side of town', () => {
     'East side': [31.78, -106.30, 'east'],
     'Far east': [31.80, -106.22, 'east'],
     Ysleta: [31.69, -106.32, 'southeast'],
+    // Lower Valley: south of I-10 from Ascarate east
+    'North Loop at Yarbrough': [31.7501, -106.3547, 'southeast'],
+    'South Yarbrough': [31.7366, -106.3737, 'southeast'],
+    'Delta Dr (Ascarate)': [31.7755, -106.4191, 'southeast'],
+    // just north of I-10
+    'North Zaragoza': [31.7583, -106.304, 'east'],
+    'North Yarbrough': [31.7791, -106.3505, 'central'],
     Socorro: [31.654, -106.303, 'southeast'],
     'Horizon City': [31.693, -106.207, 'southeast'],
   };

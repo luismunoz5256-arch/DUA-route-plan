@@ -16,7 +16,7 @@ export const ES = {
   "1 stop": "1 parada",
   "Westside": "Lado oeste",
   "Eastside": "Lado este",
-  "Horizon / Socorro": "Horizon / Socorro",
+  "Lower Valley / Socorro / Horizon": "Valle Bajo / Socorro / Horizon",
   "Central": "Centro",
   "Side of town": "Lado de la ciudad",
   "Anywhere": "Cualquiera",
