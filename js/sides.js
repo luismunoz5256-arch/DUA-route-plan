@@ -6,11 +6,11 @@
 export const SIDES = ['west', 'east', 'southeast', 'central'];
 
 // Which side a place is on: km east (dx) and north (dy) of the warehouse.
-// I-10 from Ascarate to past Horizon, as [km east, km north] of the warehouse (traced from clients
-// on each side of it: North Loop, Delta, South Yarbrough and 800 N Zaragoza south of it; North
+// I-10 from Yarbrough to past Horizon, as [km east, km north] of the warehouse (traced from clients
+// on each side of it: North Loop, South Yarbrough and 800 N Zaragoza south of it; North
 // Yarbrough, Lee Trevino, George Dieter, North Zaragoza and Bob Hope north of it). The Lower Valley
 // is south of it.
-const I10 = [[-4.5, 0.4], [0, -0.5], [3, -2.0], [5.5, -2.9], [8, -4.4], [11, -6.0], [20, -12]];
+const I10 = [[1, -1.0], [3, -2.0], [5.5, -2.9], [8, -4.4], [11, -6.0], [20, -12]];
 function southOfI10(dx, dy) {
   if (dx < I10[0][0] || dx > I10[I10.length - 1][0]) return false;
   for (let k = 1; k < I10.length; k++) {
@@ -25,7 +25,7 @@ export function sideOf(place, depot) {
   const dx = (Number(place.lng) - depot.lng) * 111.32 * Math.cos((depot.lat * Math.PI) / 180);
   const dy = (Number(place.lat) - depot.lat) * 110.57;
   if (dx < -12) return 'west'; // the west side, Sunland Park, Canutillo, Anthony
-  if ((dy < -6 && dx > -6) || southOfI10(dx, dy)) return 'southeast'; // Lower Valley (south of I-10 from Ascarate), Socorro, Horizon City
+  if ((dy < -6 && dx > -6) || southOfI10(dx, dy)) return 'southeast'; // Lower Valley (south of I-10 from Yarbrough), Socorro, Horizon City
   if (dx > 4) return 'east';
   return 'central'; // downtown, northeast, around the warehouse
 }
