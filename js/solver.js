@@ -38,7 +38,12 @@
 // spots) with simulated-annealing acceptance, then a polish: move or swap single stops between
 // trucks, and give each route its best order (every order checked, see bestOrder).
 
-export const DEFAULT_WEIGHTS = { late: 100, pastEnd: 3, balance: 0.15, empty: 500 };
+export const DEFAULT_WEIGHTS = { late: 100, pastEnd: 3, pastEnd2: 0.1, balance: 0.15, empty: 500 };
+
+// Cost of a driver being `m` minutes past the latest return, on top of the overtime pay: it grows
+// faster the later one driver is (pastEnd2), so overtime is shared out instead of one driver with
+// a long day while the others are back on time.
+const pastEndCost = (w, m) => (m > 0 ? w.pastEnd * m + (w.pastEnd2 || 0) * m * m : 0);
 const LOCKED = 1e6;
 export const ALONE_KM = 3;
 const members = new Int32Array(4096); // stops of the route being evaluated (routeEval, no allocation)
@@ -175,7 +180,7 @@ function routeEval(route, p, w, ins, pos, out, r) {
   const ot = t > otAt ? Math.min(paid, t - otAt) : 0;
   // Spread: sqrt(stops x sum of squared km from the route's middle), about stops x typical distance.
   const spread = shape ? Math.sqrt(Math.max(0, ss - (sx * sx + sy * sy) / len) * len) : 0;
-  out.cost = paid + 0.5 * ot + (p.fuelPerMile || 0) * dist + w.late * late + w.pastEnd * pastEnd + off + (shape ? p.compact * spread : 0) + (lonely ? p.alone * aloneKm(p, len) : 0);
+  out.cost = paid + 0.5 * ot + (p.fuelPerMile || 0) * dist + w.late * late + pastEndCost(w, pastEnd) + off + (shape ? p.compact * spread : 0) + (lonely ? p.alone * aloneKm(p, len) : 0);
   out.finish = t;
   return out;
 }
@@ -372,7 +377,7 @@ export function bestOrder(route, p, w, r = 0) {
   for (let k = 0; k < n; k++) {
     const s = last * n + k;
     const t = time[s] + legTime(p, time[s], route[k], 0);
-    const v = key[s] - time[s] + t + fuel * miles(p, route[k], 0) + w.pastEnd * Math.max(0, t - p.endBy);
+    const v = key[s] - time[s] + t + fuel * miles(p, route[k], 0) + pastEndCost(w, t - p.endBy);
     if (v < best) [best, bestK] = [v, k];
   }
   const order = [];
@@ -508,15 +513,33 @@ function polish(state) {
   }
 }
 
+// Several independent searches (options.restarts, default 3) share the time; the best one wins.
+// One search can settle on a plan it can't get out of (e.g. two drivers each doing part of the
+// other's side of town), and a fresh start usually avoids it.
 export function solve(problem, options = {}) {
   const p = problem;
   const w = { ...DEFAULT_WEIGHTS, ...(options.weights || {}) };
   const n = p.service.length - 1;
-  const vehicles = Math.max(1, p.vehicles);
-  const rng = makeRng(options.seed ?? 12345);
+  const restarts = n > 1 ? Math.max(1, options.restarts ?? 3) : 1;
   const timeLimit = options.timeLimitMs ?? 1500;
   const maxIter = options.iterations ?? 200000;
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const t0 = now();
+  let best = null;
+  let iterations = 0;
+  for (let k = 0; k < restarts; k++) {
+    const r = search(p, w, (options.seed ?? 12345) + k * 7919, timeLimit / restarts, Math.ceil(maxIter / restarts), now);
+    iterations += r.iterations;
+    if (!best || r.state.total() < best.total() - 1e-9) best = r.state;
+  }
+  return { ...summarize(best.routes, p), objective: best.total(), iterations, ms: Math.round(now() - t0) };
+}
+
+// One ruin-and-recreate search with simulated annealing, then the polish.
+function search(p, w, seed, timeLimit, maxIter, now) {
+  const n = p.service.length - 1;
+  const vehicles = Math.max(1, p.vehicles);
+  const rng = makeRng(seed);
   const t0 = now();
 
   let cur = new State(Array.from({ length: vehicles }, () => []), p, w);
@@ -558,9 +581,7 @@ export function solve(problem, options = {}) {
     }
   }
   polish(best);
-  bestCost = best.total();
-
-  return { ...summarize(best.routes, p), objective: bestCost, iterations: iter, ms: Math.round(now() - t0) };
+  return { state: best, iterations: iter };
 }
 
 // Timelines and totals for a set of routes (also used after manual edits).

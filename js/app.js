@@ -1169,8 +1169,10 @@ $('#btn-book-csv').addEventListener('click', () => {
 
 // ---------- Results ----------
 
+// While routes are being built the plan has no options yet, and a sync can redraw the stop list
+// then: it gets the driver count asked for with no routes.
 function viewOption(p = plan) {
-  return p.options.find((o) => o.k === p.view) || p.options[0];
+  return p.options.find((o) => o.k === p.view) || p.options[0] || { k: p.view || p.requested || settings.driverCount, orders: [] };
 }
 
 // Each driver's stops as sent right now: { driverName: [{ id, n }] }.
