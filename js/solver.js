@@ -24,9 +24,10 @@
 //   alone        minutes of pay per km that a stop is more than ALONE_KM from every other stop of its
 //                route (and the warehouse): keeps a far-off stop from being tacked onto a route; optional
 //
-// Objective, in minutes of regular pay (lower is better):
+// Objective, in minutes of regular pay (lower is better). Weights in DEFAULT_WEIGHTS: a missed
+// deliver-by minute costs 100, a minute past endBy 3 (on top of its overtime pay):
 //   sum over drivers used: (back - shiftStart) + 0.5 x overtime minutes + fuel
-//   + heavy penalty per minute a stop is late or a driver is back after endBy
+//   + penalty per minute a stop is late (heavy) or a driver is back after endBy (light)
 //   + balance weight x (latest finish - earliest finish)
 //   + penalty for a driver with no stops
 //   + away x stops not with their usual driver (so regulars keep their driver unless moving saves more)
@@ -37,7 +38,7 @@
 // spots) with simulated-annealing acceptance, then a polish: move or swap single stops between
 // trucks, and give each route its best order (every order checked, see bestOrder).
 
-export const DEFAULT_WEIGHTS = { late: 100, pastEnd: 100, balance: 0.15, empty: 500 };
+export const DEFAULT_WEIGHTS = { late: 100, pastEnd: 3, balance: 0.15, empty: 500 };
 const LOCKED = 1e6;
 export const ALONE_KM = 3;
 const members = new Int32Array(4096); // stops of the route being evaluated (routeEval, no allocation)
@@ -484,11 +485,24 @@ function exchange(state, tmp) {
   return improved;
 }
 
+// Giving one driver's whole route to another driver and theirs to the first. Drivers differ only
+// in their usual stops and overtime start, so a good route can sit with the wrong driver, and
+// moving it there stop by stop would cost the keep-with-driver amount at every step.
+function swapRoutes(state, tmp) {
+  let improved = false;
+  for (let a = 0; a < state.routes.length; a++) {
+    for (let b = a + 1; b < state.routes.length; b++) {
+      if (tryRoutes(state, [[a, state.routes[b]], [b, state.routes[a]]], tmp)) improved = true;
+    }
+  }
+  return improved;
+}
+
 // Polish: stop moves and swaps between trucks, and each route's best order, until nothing improves.
 function polish(state) {
   const tmp = {};
   for (let round = 0; round < 30; round++) {
-    const moved = exchange(state, tmp);
+    const moved = swapRoutes(state, tmp) | exchange(state, tmp);
     const ordered = orderRoutes(state, tmp);
     if (!moved && !ordered) break;
   }
@@ -521,8 +535,17 @@ export function solve(problem, options = {}) {
       const progress = Math.min(1, (now() - t0) / timeLimit);
       const temp = temp0 * (1 - progress) + 0.01;
       const cand = cur.clone();
-      const removed = ruin(cand, rng, n);
-      insertAll(cand, orderForInsert(removed, p, rng), rng, rng() < 0.3 ? 0.2 : 0);
+      if (vehicles > 1 && rng() < 0.05) {
+        // swap two drivers' whole routes
+        const a = Math.floor(rng() * vehicles);
+        const b = (a + 1 + Math.floor(rng() * (vehicles - 1))) % vehicles;
+        [cand.routes[a], cand.routes[b]] = [cand.routes[b], cand.routes[a]];
+        cand.refresh(a);
+        cand.refresh(b);
+      } else {
+        const removed = ruin(cand, rng, n);
+        insertAll(cand, orderForInsert(removed, p, rng), rng, rng() < 0.3 ? 0.2 : 0);
+      }
       const c = cand.total();
       if (c < curCost - 1e-9 || rng() < Math.exp(-(c - curCost) / temp)) {
         cur = cand;

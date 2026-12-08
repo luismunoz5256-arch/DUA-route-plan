@@ -467,6 +467,19 @@ function routeIndex(orders) {
   return where;
 }
 
+// Client id -> driver name for the stops of a plan that are on a truck already: marked Loaded or
+// Done on the driver's phone.
+function loadedOn(p) {
+  const out = new Map();
+  if (!p) return out;
+  const done = store.getDone()[p.date] || {};
+  for (const [id, name] of assignedDrivers(p)) {
+    const d = done[name] || {};
+    if (d[LOADED + id] || d[id]) out.set(id, name);
+  }
+  return out;
+}
+
 // Client id -> driver name in the plan's current option.
 function assignedDrivers(p) {
   const out = new Map();
@@ -729,6 +742,29 @@ $('#btn-fill-drivers').addEventListener('click', () => {
   alert(n ? t('Gave {n} stop(s) to their usual driver. Change any of them in the Driver column.', { n }) : t('No checked stop has a usual driver yet.'));
 });
 
+// Sets every stop's driver back to Auto (stops given to a driver by hand, or by Fill in usual
+// drivers, stay with that driver on every rebuild until then). Nothing moves until Build routes.
+$('#btn-auto-drivers').addEventListener('click', () => {
+  let n = 0;
+  for (const s of Object.values(day.selected)) {
+    if (!s.driver) continue;
+    delete s.driver;
+    n++;
+  }
+  if (plan) {
+    for (const s of plan.stops) {
+      const c = clients.find((x) => x.id === s.id);
+      s.driver = c ? assignedDriver(c, day.selected[s.id]) : '';
+    }
+    plan.fresh = plan.free = null;
+    savePlan();
+    renderResults();
+  }
+  saveDay();
+  renderStops();
+  alert(n ? t('{n} stop(s) are back on Auto. Click Build routes to let the planner choose their drivers.', { n }) : t('Every stop is already on Auto.'));
+});
+
 $('#plan-date').addEventListener('change', (e) => {
   if (!e.target.value) return;
   loadDay(e.target.value);
@@ -874,11 +910,12 @@ async function buildRoutes() {
         alert(t('These clients have no map location yet. Open them in the Clients tab and click Find (or type the latitude/longitude):') + '\n\n' + stillMissing.map((c) => '• ' + c.name).join('\n'));
         return;
       }
-      // Rebuilding a plan that already went out keeps each stop with the driver it has now
-      // (unless moving saves more than the set amount); new stops go to their usual driver.
+      // Rebuilding a plan that already went out keeps each stop a driver has loaded (or delivered)
+      // with that driver (unless moving saves more than the set amount); every other stop is planned
+      // afresh, so routes edited by hand earlier don't steer the new plan.
       // After the sides of town change, every stop goes back to its side's driver instead.
       const old = plan?.date === planDate ? plan : null;
-      const current = old && (settings.sidesChanged || 0) > (old.created || 0) ? new Map() : assignedDrivers(old);
+      const current = old && (settings.sidesChanged || 0) > (old.created || 0) ? new Map() : loadedOn(old);
       const learned = usualDrivers();
       const stops = chosen.map((c) => stopFromClient(c, day.selected[c.id], current.get(c.id) || homeOf(c, learned)));
       const tables = await tablesFor(depot, stops, status);
